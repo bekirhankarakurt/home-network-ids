@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Rogue DHCP server detector: reports DHCPv4 OFFER and ACK replies from servers
+  outside `[dhcp] allowed_servers`, or from a second server when no list is set.
+
 ## [1.0.0] - 2026-11-04
 
 ### Added
