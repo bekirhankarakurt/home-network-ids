@@ -149,7 +149,7 @@ mod tests {
 
         let both = [ROUTER.ip, ATTACKER.ip];
         let pkts = both.map(|ip| packet(0, ATTACKER, OFFER, Some(ip)));
-        assert!(run(&mut detector(&both), &pkts).is_empty());
+        assert_eq!(run(&mut detector(&both), &pkts).len(), 0);
     }
 
     #[test]
@@ -167,7 +167,7 @@ mod tests {
     fn relayed_replies_are_learned_as_one_server() {
         let remote = Some(Ipv4Addr::new(10, 0, 0, 5));
         let pkts = [0, 1].map(|s| packet(s, ROUTER, ACK, remote));
-        assert!(run(&mut detector(&[]), &pkts).is_empty());
+        assert_eq!(run(&mut detector(&[]), &pkts).len(), 0);
     }
 
     #[test]
@@ -178,7 +178,7 @@ mod tests {
         rogue.vlan = Some(20);
         let mut d = detector(&[]);
         let home = packet(0, ROUTER, ACK, Some(ROUTER.ip));
-        assert!(run(&mut d, &[home, guest]).is_empty());
+        assert_eq!(run(&mut d, &[home, guest]).len(), 0);
         assert_eq!(run(&mut d, &[rogue]).len(), 1);
     }
 
