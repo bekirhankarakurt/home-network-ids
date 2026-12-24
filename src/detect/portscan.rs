@@ -234,6 +234,7 @@ mod tests {
             arp: None,
             dns: None,
             dhcp: None,
+            ra: None,
         }
     }
 

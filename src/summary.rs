@@ -4,16 +4,19 @@
 //! detectors and the dashboard need are copied out, so the capture buffer can
 //! be released immediately.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use crate::packet::ipv6::PROTO_ICMPV6;
 use crate::packet::{
-    self, arp::ArpOp, dhcp, dns::Question, DhcpMessage, DnsMessage, MacAddr, Network, ParseResult,
-    TcpFlags, Transport,
+    self, arp::ArpOp, dhcp, dns::Question, DhcpMessage, DnsMessage, Ipv6Packet, MacAddr, Network,
+    ParseResult, RouterAdvert, TcpFlags, Transport,
 };
 use crate::time::Timestamp;
 
 const DNS_PORT: u16 = 53;
 const DHCP_SERVER_PORT: u16 = 67;
+/// Hop limit proving that a neighbour discovery message was not forwarded.
+const ND_HOP_LIMIT: u8 = 255;
 
 /// Coarse protocol class used for traffic statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,6 +133,17 @@ pub struct DhcpInfo {
     pub server_id: Option<Ipv4Addr>,
 }
 
+/// IPv6 router advertisement fields used by the rogue-router detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaInfo {
+    /// Default router lifetime in seconds.
+    pub router_lifetime: u16,
+    /// Hosts would route general traffic through the sender.
+    pub default_route: bool,
+    /// First DNS server announced, if any.
+    pub dns_server: Option<Ipv6Addr>,
+}
+
 /// Everything downstream stages know about one frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacketSummary {
@@ -159,6 +173,8 @@ pub struct PacketSummary {
     pub dns: Option<DnsInfo>,
     /// DHCP details for `DHCPv4` OFFER and ACK replies.
     pub dhcp: Option<DhcpInfo>,
+    /// Router advertisement details, if hosts on the link would accept it.
+    pub ra: Option<RaInfo>,
 }
 
 impl PacketSummary {
@@ -169,7 +185,8 @@ impl PacketSummary {
     /// # Errors
     ///
     /// Returns the parser error for malformed link, network or transport
-    /// headers. Malformed DNS or DHCP payloads only clear their own field.
+    /// headers. Malformed DNS, DHCP or router advertisement payloads only clear
+    /// their own field.
     pub fn from_frame(ts: Timestamp, frame: &[u8], wire_len: usize) -> ParseResult<Self> {
         let p = packet::parse(frame)?;
         let (src_ip, dst_ip) = p.ip_pair().unzip();
@@ -187,6 +204,7 @@ impl PacketSummary {
             arp: None,
             dns: None,
             dhcp: None,
+            ra: None,
         };
         match p.network {
             Network::Arp(a) => {
@@ -199,7 +217,11 @@ impl PacketSummary {
                     target_ip: a.target_ip(),
                 });
             }
-            Network::Ipv4(_) | Network::Ipv6(_) => s.proto = Proto::OtherIp,
+            Network::Ipv4(_) => s.proto = Proto::OtherIp,
+            Network::Ipv6(ip) => {
+                s.proto = Proto::OtherIp;
+                s.ra = parse_ra(&ip);
+            }
             Network::Other(_) => {}
         }
         match p.transport {
@@ -254,6 +276,22 @@ fn parse_dhcp(payload: &[u8]) -> Option<DhcpInfo> {
     })
 }
 
+/// Applies the receiver checks of RFC 4861, section 6.1.2, except the checksum.
+fn parse_ra(ip: &Ipv6Packet<'_>) -> Option<RaInfo> {
+    if ip.hop_limit() != ND_HOP_LIMIT || !ip.src().is_unicast_link_local() {
+        return None;
+    }
+    let (PROTO_ICMPV6, Some(body)) = ip.upper_layer().ok()? else {
+        return None;
+    };
+    let ra = RouterAdvert::new(body).ok()?;
+    Some(RaInfo {
+        router_lifetime: ra.router_lifetime(),
+        default_route: ra.offers_default_route(),
+        dns_server: ra.dns_server(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +318,41 @@ mod tests {
         let mut request = ack;
         request[0] = 1;
         assert_eq!(dhcp_info(67, &request), None);
+    }
+
+    fn ra_info(frame: &[u8]) -> Option<RaInfo> {
+        let s = PacketSummary::from_frame(Timestamp(0), frame, frame.len()).unwrap();
+        assert_ne!(s.proto, Proto::Other);
+        s.ra
+    }
+
+    #[test]
+    fn router_advert_must_pass_receiver_checks() {
+        let frame = synth::router_advert(ROUTER.mac, 1800, &[]);
+        let expected = RaInfo {
+            router_lifetime: 1800,
+            default_route: true,
+            dns_server: None,
+        };
+        assert_eq!(ra_info(&frame), Some(expected));
+
+        // Offsets: next header 20, hop limit 21, source 22, ICMPv6 type 54.
+        for (offset, value) in [(20, 1), (21, 254), (22, 0x20), (54, 133)] {
+            let mut bad = frame.clone();
+            bad[offset] = value;
+            assert_eq!(ra_info(&bad), None, "offset {offset}");
+        }
+        let empty_option = synth::router_advert(ROUTER.mac, 1800, &[0; 8]);
+        assert_eq!(ra_info(&empty_option), None);
+    }
+
+    #[test]
+    fn router_advert_behind_an_extension_header_is_found() {
+        let mut frame = synth::router_advert(ROUTER.mac, 1800, &[]);
+        // Insert an empty destination options header (type 60).
+        frame.splice(54..54, [58, 0, 1, 4, 0, 0, 0, 0]);
+        frame[19] += 8;
+        frame[20] = 60;
+        assert!(ra_info(&frame).is_some());
     }
 }

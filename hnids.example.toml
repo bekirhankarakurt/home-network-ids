@@ -50,6 +50,12 @@ enabled = true
 allowed_servers = []        # e.g. ["192.168.1.1"]; any other server -> rogue_dhcp_server
                             # if empty, the first server seen on each VLAN is trusted
 
+[ra]
+enabled = true
+allowed_routers = []        # router MACs, e.g. ["38:10:d5:aa:00:01"]; any other sender of
+                            # IPv6 router advertisements -> rogue_router_advertisement
+                            # if empty, the first router seen on each VLAN is trusted
+
 [output]
 min_severity = "low"        # info | low | medium | high | critical
 # alerts = "/var/log/hnids/alerts.jsonl"   # default: stdout
