@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use home_network_ids::capture::{self, Next};
 use home_network_ids::config::Config;
-use home_network_ids::packet::{self, DnsMessage, MacAddr, Network, TcpFlags, Transport};
+use home_network_ids::packet::{self, DhcpMessage, DnsMessage, MacAddr, Network, TcpFlags, Transport};
 use home_network_ids::summary::PacketSummary;
 use home_network_ids::synth::{self, Host};
 use home_network_ids::time::Timestamp;
@@ -37,6 +37,17 @@ proptest! {
         if let Ok(m) = DnsMessage::new(&data) {
             let _ = m.questions();
         }
+    }
+
+    #[test]
+    fn dhcp_options_never_panic(options in proptest::collection::vec(any::<u8>(), 0..64), overload in 0u8..4) {
+        let mut msg = vec![0; 236];
+        msg.extend_from_slice(&[99, 130, 83, 99, 52, 1, overload]);
+        msg.extend_from_slice(&options);
+        msg[44..44 + options.len()].copy_from_slice(&options);
+        msg[108..108 + options.len()].copy_from_slice(&options);
+        let m = DhcpMessage::new(&msg).unwrap();
+        let _ = (m.message_type(), m.server_id());
     }
 
     #[test]

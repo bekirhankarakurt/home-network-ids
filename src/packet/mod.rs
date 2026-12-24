@@ -5,6 +5,7 @@
 //! Ethernet frame into borrowed layer views without allocating.
 
 pub mod arp;
+pub mod dhcp;
 pub mod dns;
 pub mod ethernet;
 pub mod icmp;
@@ -17,6 +18,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 pub use arp::ArpPacket;
+pub use dhcp::DhcpMessage;
 pub use dns::DnsMessage;
 pub use ethernet::{EtherType, EthernetFrame, MacAddr};
 pub use icmp::IcmpPacket;
