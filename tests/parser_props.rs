@@ -8,7 +8,9 @@ use proptest::prelude::*;
 
 use home_network_ids::capture::{self, Next};
 use home_network_ids::config::Config;
-use home_network_ids::packet::{self, DhcpMessage, DnsMessage, MacAddr, Network, TcpFlags, Transport};
+use home_network_ids::packet::{
+    self, DhcpMessage, DnsMessage, MacAddr, Network, TcpFlags, Transport,
+};
 use home_network_ids::summary::PacketSummary;
 use home_network_ids::synth::{self, Host};
 use home_network_ids::time::Timestamp;
