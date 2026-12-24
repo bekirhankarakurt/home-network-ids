@@ -179,6 +179,7 @@ mod tests {
             }),
             dns: None,
             dhcp: None,
+            ra: None,
         }
     }
 

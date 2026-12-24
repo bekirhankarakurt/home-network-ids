@@ -2,7 +2,7 @@
 //!
 //! `hnids` captures traffic from an `AF_PACKET` raw socket or replays
 //! pcap/pcapng files (parsed natively, no libpcap), decodes
-//! Ethernet/ARP/IPv4/IPv6/TCP/UDP/ICMP/DNS/DHCP with zero-copy views and runs five
+//! Ethernet/ARP/IPv4/IPv6/TCP/UDP/ICMP/DNS/DHCP with zero-copy views and runs six
 //! detectors:
 //!
 //! | detector    | finds                                                   |
@@ -12,6 +12,7 @@
 //! | `inventory` | new and non-allowlisted devices (persistent inventory)  |
 //! | `dns`       | very long / high-entropy names, NXDOMAIN bursts         |
 //! | `dhcp`      | rogue DHCPv4 servers                                    |
+//! | `ra`        | rogue IPv6 router advertisements                        |
 //!
 //! # Example
 //!

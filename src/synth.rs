@@ -1,6 +1,6 @@
 //! Synthetic traffic for tests, fixtures and demos.
 //!
-//! Builds checksummed Ethernet/ARP/IPv4/IPv6/TCP/UDP/DNS frames and scripted
+//! Builds checksummed Ethernet/ARP/IPv4/IPv6/TCP/UDP/DNS/RA frames and scripted
 //! home-network scenarios, one per detector. `cargo run --example
 //! gen_fixtures` writes them to `tests/fixtures/`; the integration tests
 //! verify the committed files still match this generator byte for byte.
@@ -8,7 +8,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::packet::arp::ArpOp;
-use crate::packet::{MacAddr, TcpFlags};
+use crate::packet::{ipv6::PROTO_ICMPV6, ra::ROUTER_ADVERTISEMENT, MacAddr, TcpFlags};
 use crate::time::Timestamp;
 
 /// A scripted frame sequence.
@@ -237,6 +237,31 @@ pub fn tcp_frame(
 pub fn udp_frame(from: Host, to: Host, sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
     let d = udp(from.ip, to.ip, sport, dport, payload);
     ethernet(from.mac, to.mac, ETH_IPV4, &ipv4(from.ip, to.ip, 17, &d))
+}
+
+/// Complete Ethernet/IPv6 router advertisement to all nodes, with a valid
+/// checksum. The source is `fe80::` plus the last byte of `from`; `options`
+/// holds raw option bytes.
+pub fn router_advert(from: MacAddr, lifetime: u16, options: &[u8]) -> Vec<u8> {
+    let src = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, u16::from(from.0[5]));
+    let dst = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+    let mut m = vec![ROUTER_ADVERTISEMENT, 0, 0, 0, 64, 0];
+    m.extend_from_slice(&lifetime.to_be_bytes());
+    m.extend_from_slice(&[0; 8]);
+    m.extend_from_slice(options);
+
+    let mut pseudo = Vec::with_capacity(36);
+    pseudo.extend_from_slice(&src.octets());
+    pseudo.extend_from_slice(&dst.octets());
+    pseudo.extend_from_slice(&len16(m.len()));
+    pseudo.extend_from_slice(&[0, PROTO_ICMPV6]);
+    let c = checksum(&m, u32::from(!checksum(&pseudo, 0)));
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+
+    let mut packet = ipv6(src, dst, PROTO_ICMPV6, &m);
+    packet[7] = 255;
+    let all_nodes = MacAddr([0x33, 0x33, 0, 0, 0, 1]);
+    ethernet(from, all_nodes, ETH_IPV6, &packet)
 }
 
 /// Builder that keeps frames ordered by a running clock.

@@ -6,6 +6,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod inventory;
 pub mod portscan;
+pub mod ra;
 pub mod window;
 
 use std::collections::HashMap;
@@ -76,6 +77,9 @@ impl Engine {
         }
         if config.dhcp.enabled {
             detectors.push(Box::new(dhcp::DhcpDetector::new(&config.dhcp)));
+        }
+        if config.ra.enabled {
+            detectors.push(Box::new(ra::RaDetector::new(&config.ra)));
         }
         Ok(Self::new(
             detectors,
@@ -175,6 +179,7 @@ mod tests {
             arp: None,
             dns: None,
             dhcp: None,
+            ra: None,
         }
     }
 

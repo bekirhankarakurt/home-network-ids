@@ -50,6 +50,8 @@ pub struct Config {
     pub dns: Dns,
     /// Rogue DHCP server detector.
     pub dhcp: Dhcp,
+    /// Rogue IPv6 router advertisement detector.
+    pub ra: Ra,
     /// Alert outputs.
     pub output: Output,
 }
@@ -228,6 +230,26 @@ impl Default for Dhcp {
     }
 }
 
+/// `[ra]`
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ra {
+    /// Enable the detector.
+    pub enabled: bool,
+    /// MAC addresses of legitimate IPv6 routers. If empty, the first router
+    /// seen on each VLAN is trusted.
+    pub allowed_routers: Vec<MacAddr>,
+}
+
+impl Default for Ra {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_routers: Vec::new(),
+        }
+    }
+}
+
 /// `[output]`
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -392,6 +414,14 @@ mod tests {
         assert!(c.dhcp.enabled);
         assert_eq!(c.dhcp.allowed_servers, [Ipv4Addr::new(192, 168, 1, 1)]);
         assert!(Config::from_toml("[dhcp]\nallowed_servers = [\"router\"]").is_err());
+    }
+
+    #[test]
+    fn ra_allow_list() {
+        let c = Config::from_toml("[ra]\nallowed_routers = [\"38:10:d5:aa:00:01\"]").unwrap();
+        assert!(c.ra.enabled);
+        assert_eq!(c.ra.allowed_routers.len(), 1);
+        assert!(Config::from_toml("[ra]\nallowed_routers = [\"fe80::1\"]").is_err());
     }
 
     #[test]
