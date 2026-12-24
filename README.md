@@ -1,6 +1,6 @@
 # home-network-ids
 
-**A single-binary intrusion detection system for your home LAN: catches port scans, ARP spoofing, unknown devices, rogue DHCP servers and DNS tunnelling from a raw socket or a pcap file, with no libpcap and no runtime dependencies.**
+**A single-binary intrusion detection system for your home LAN: catches port scans, ARP spoofing, unknown devices, rogue DHCP servers, rogue IPv6 routers and DNS tunnelling from a raw socket or a pcap file, with no libpcap and no runtime dependencies.**
 
 [![CI](https://github.com/bekirhankarakurt/home-network-ids/actions/workflows/ci.yml/badge.svg)](https://github.com/bekirhankarakurt/home-network-ids/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/bekirhankarakurt/home-network-ids/actions/workflows/codeql.yml/badge.svg)](https://github.com/bekirhankarakurt/home-network-ids/actions/workflows/codeql.yml)
@@ -17,7 +17,7 @@
 ## Why
 
 - **See what is on your network.** A persistent MAC inventory with an embedded vendor table reports every new or non-allowlisted device.
-- **Catch the classic LAN attacks.** It detects SYN/FIN/NULL/XMAS scans, host sweeps, ARP cache poisoning, gratuitous-ARP floods, rogue DHCP servers, DNS tunnelling and DGA-style NXDOMAIN bursts.
+- **Catch the classic LAN attacks.** It detects SYN/FIN/NULL/XMAS scans, host sweeps, ARP cache poisoning, gratuitous-ARP floods, rogue DHCP servers, rogue IPv6 router advertisements, DNS tunnelling and DGA-style NXDOMAIN bursts.
 - **Small and auditable.** About 7k lines of Rust, tests included. Packets are parsed in place with zero-copy views, and `unsafe` appears only in the `AF_PACKET` socket FFI, where each block has a `SAFETY:` comment.
 - **Built for automation.** Alerts are JSON lines (plus optional syslog). Rules live in TOML. Results are deterministic offline replay, so you can regression-test rules in CI.
 - **Watch it live.** The ratatui dashboard shows hosts, alerts, packet rate and protocol mix in the terminal.
@@ -184,8 +184,11 @@ test $? -eq 2   # the scan must still be detected
 | dns | `dns_high_entropy` | medium | Subdomain ≥ 24 chars with ≥ 4.0 bits/char Shannon entropy |
 | dns | `dns_nxdomain_burst` | high | ≥ 10 NXDOMAIN answers to one client in 30 s |
 | dhcp | `rogue_dhcp_server` | high | DHCPv4 OFFER/ACK whose server identifier or source IP is not in a non-empty `allowed_servers`, or differs from the first server seen on that VLAN |
+| ra | `rogue_router_advertisement` | high / medium | IPv6 router advertisement from a MAC that is not in a non-empty `allowed_routers`, or differs from the first router seen on that VLAN. High if it offers a default route or DNS server; otherwise medium, and only with `allowed_routers` set |
 
 Without `allowed_servers`, a rogue server that answers first is the one learned, and learning restarts with each run. Set the list once you know your router's address (add the relay's address too if you use a DHCP relay). DHCP replies may be unicast, so on a switched network the sensor only sees those sent to it or broadcast.
+
+The `ra` detector learns in the same way, so set `allowed_routers` to your router's MAC address, plus any mesh node or second router that advertises itself. Without the list, senders that offer neither a default route nor a DNS server are ignored, because Thread border routers (some smart speakers and TV boxes) do this normally. An advertisement that forges the trusted router's MAC address, or is split across IPv6 fragments, may go unreported. Advertisements that hosts must discard (hop limit below 255, source not link-local, malformed options) are ignored; the ICMPv6 checksum is not verified.
 
 ### Configuration format
 
@@ -200,6 +203,7 @@ Every key is optional, and unknown keys are rejected. `hnids config default` pri
 | `[inventory]` | `enabled`, `path`, `alert_on_new`, `allowlist`, `oui_file` |
 | `[dns]` | `enabled`, `max_name_len`, `entropy_threshold`, `entropy_min_len`, `nxdomain_window_secs`, `nxdomain_threshold`, `ignore_suffixes` |
 | `[dhcp]` | `enabled`, `allowed_servers` |
+| `[ra]` | `enabled`, `allowed_routers` |
 | `[output]` | `min_severity`, `alerts`, `[output.syslog]` `enabled` / `target` / `facility` |
 
 ### Alert format
@@ -267,10 +271,10 @@ Only in the inventory JSON (`--inventory`), which is written atomically every 30
 ├── src/
 │   ├── main.rs            # CLI (clap): live, replay, inventory, config
 │   ├── lib.rs             # library root and crate docs
-│   ├── packet/            # zero-copy parsers: ethernet, arp, ipv4, ipv6, tcp, udp, icmp, dns, dhcp
+│   ├── packet/            # zero-copy parsers: ethernet, arp, ipv4, ipv6, tcp, udp, icmp, dns, dhcp, ra
 │   ├── capture/           # pcap + pcapng readers/writers, AF_PACKET live capture (only unsafe code)
 │   ├── summary.rs         # owned per-packet summary handed to detectors
-│   ├── detect/            # engine + cooldown, sliding windows, portscan/arp/inventory/dns/dhcp
+│   ├── detect/            # engine + cooldown, sliding windows, portscan/arp/inventory/dns/dhcp/ra
 │   ├── pipeline.rs        # capture → parse → detect → sink threads, counters
 │   ├── sink/              # JSON lines, RFC 5424 syslog, in-memory collector
 │   ├── stats.rs           # host/protocol/timeline aggregates for the dashboard
@@ -298,7 +302,7 @@ Only in the inventory JSON (`--inventory`), which is written atomically every 30
 - [ ] `PACKET_MMAP` (TPACKET_V3) ring buffer for multi-gigabit links
 - [ ] DHCP fingerprinting for device type identification
 - [x] Rogue DHCP server detection
-- [ ] IPv6 router advertisement detection
+- [x] Rogue IPv6 router advertisement detection
 - [ ] Prometheus metrics endpoint
 - [ ] Linux cooked capture (`LINKTYPE_LINUX_SLL`) support
 
