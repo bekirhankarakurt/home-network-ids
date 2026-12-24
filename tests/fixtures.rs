@@ -166,7 +166,11 @@ fn rogue_router_advert_in_a_capture() {
             (Timestamp::from_secs_micros(synth::EPOCH + secs, 0), frame)
         })
         .collect();
-    for (name, enabled) in [("ra.pcap", true), ("ra.pcapng", true), ("ra-off.pcap", false)] {
+    for (name, enabled) in [
+        ("ra.pcap", true),
+        ("ra.pcapng", true),
+        ("ra-off.pcap", false),
+    ] {
         let bytes = synth::encode(name, &trace).unwrap();
         let source = capture::open_reader(Cursor::new(bytes)).unwrap();
         let mut config = Config::default();
