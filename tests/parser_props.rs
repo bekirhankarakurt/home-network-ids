@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use home_network_ids::capture::{self, Next};
 use home_network_ids::config::Config;
 use home_network_ids::packet::{
-    self, DhcpMessage, DnsMessage, MacAddr, Network, TcpFlags, Transport,
+    self, DhcpMessage, DnsMessage, MacAddr, Network, RouterAdvert, TcpFlags, Transport,
 };
 use home_network_ids::summary::PacketSummary;
 use home_network_ids::synth::{self, Host};
@@ -50,6 +50,19 @@ proptest! {
         msg[108..108 + options.len()].copy_from_slice(&options);
         let m = DhcpMessage::new(&msg).unwrap();
         let _ = (m.message_type(), m.server_id());
+    }
+
+    #[test]
+    fn router_advert_options_never_panic(mut options in proptest::collection::vec(any::<u8>(), 0..128), kind in 24u8..26, units in 0u8..5) {
+        if let [k, len, ..] = options.as_mut_slice() {
+            (*k, *len) = (kind, units);
+        }
+        let mut msg = vec![0; 16];
+        msg[0] = 134;
+        msg.extend_from_slice(&options);
+        if let Ok(ra) = RouterAdvert::new(&msg) {
+            let _ = (ra.offers_default_route(), ra.dns_server());
+        }
     }
 
     #[test]

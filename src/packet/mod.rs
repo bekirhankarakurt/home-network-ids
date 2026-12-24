@@ -11,6 +11,7 @@ pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
 pub mod ipv6;
+pub mod ra;
 pub mod tcp;
 pub mod udp;
 
@@ -24,6 +25,7 @@ pub use ethernet::{EtherType, EthernetFrame, MacAddr};
 pub use icmp::IcmpPacket;
 pub use ipv4::Ipv4Packet;
 pub use ipv6::Ipv6Packet;
+pub use ra::RouterAdvert;
 pub use tcp::{TcpFlags, TcpSegment};
 pub use udp::UdpDatagram;
 
