@@ -178,6 +178,7 @@ mod tests {
                 target_ip: Ipv4Addr::from(target),
             }),
             dns: None,
+            dhcp: None,
         }
     }
 

@@ -2,6 +2,7 @@
 //! alert cooldowns.
 
 pub mod arp;
+pub mod dhcp;
 pub mod dns;
 pub mod inventory;
 pub mod portscan;
@@ -72,6 +73,9 @@ impl Engine {
         }
         if config.dns.enabled {
             detectors.push(Box::new(dns::DnsDetector::new(&config.dns)));
+        }
+        if config.dhcp.enabled {
+            detectors.push(Box::new(dhcp::DhcpDetector::new(&config.dhcp)));
         }
         Ok(Self::new(
             detectors,
@@ -170,6 +174,7 @@ mod tests {
             udp: None,
             arp: None,
             dns: None,
+            dhcp: None,
         }
     }
 

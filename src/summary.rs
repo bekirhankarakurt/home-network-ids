@@ -7,11 +7,13 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use crate::packet::{
-    self, arp::ArpOp, dns::Question, DnsMessage, MacAddr, Network, ParseResult, TcpFlags, Transport,
+    self, arp::ArpOp, dhcp, dns::Question, DhcpMessage, DnsMessage, MacAddr, Network, ParseResult,
+    TcpFlags, Transport,
 };
 use crate::time::Timestamp;
 
 const DNS_PORT: u16 = 53;
+const DHCP_SERVER_PORT: u16 = 67;
 
 /// Coarse protocol class used for traffic statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +102,34 @@ pub struct DnsInfo {
     pub questions: Vec<Question>,
 }
 
+/// DHCP server replies that hand out a configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DhcpReply {
+    /// `DHCPOFFER`
+    Offer,
+    /// `DHCPACK`
+    Ack,
+}
+
+impl DhcpReply {
+    /// Upper-case name.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Offer => "OFFER",
+            Self::Ack => "ACK",
+        }
+    }
+}
+
+/// DHCP fields used by the rogue-server detector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DhcpInfo {
+    /// Kind of reply.
+    pub kind: DhcpReply,
+    /// Server identifier (option 54), if present and well formed.
+    pub server_id: Option<Ipv4Addr>,
+}
+
 /// Everything downstream stages know about one frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PacketSummary {
@@ -127,6 +157,8 @@ pub struct PacketSummary {
     pub arp: Option<ArpInfo>,
     /// DNS details for well-formed UDP/53 payloads.
     pub dns: Option<DnsInfo>,
+    /// DHCP details for `DHCPv4` OFFER and ACK replies.
+    pub dhcp: Option<DhcpInfo>,
 }
 
 impl PacketSummary {
@@ -137,7 +169,7 @@ impl PacketSummary {
     /// # Errors
     ///
     /// Returns the parser error for malformed link, network or transport
-    /// headers. Malformed DNS payloads only clear [`PacketSummary::dns`].
+    /// headers. Malformed DNS or DHCP payloads only clear their own field.
     pub fn from_frame(ts: Timestamp, frame: &[u8], wire_len: usize) -> ParseResult<Self> {
         let p = packet::parse(frame)?;
         let (src_ip, dst_ip) = p.ip_pair().unzip();
@@ -154,6 +186,7 @@ impl PacketSummary {
             udp: None,
             arp: None,
             dns: None,
+            dhcp: None,
         };
         match p.network {
             Network::Arp(a) => {
@@ -184,6 +217,9 @@ impl PacketSummary {
                 if u.src_port() == DNS_PORT || u.dst_port() == DNS_PORT {
                     s.dns = parse_dns(u.payload());
                 }
+                if u.src_port() == DHCP_SERVER_PORT {
+                    s.dhcp = parse_dhcp(u.payload());
+                }
             }
             Some(Transport::Icmp(_)) => s.proto = Proto::Icmp,
             Some(Transport::Other(_)) | None => {}
@@ -200,4 +236,49 @@ fn parse_dns(payload: &[u8]) -> Option<DnsInfo> {
         rcode: m.rcode(),
         questions: m.questions().ok()?,
     })
+}
+
+fn parse_dhcp(payload: &[u8]) -> Option<DhcpInfo> {
+    let m = DhcpMessage::new(payload).ok()?;
+    if !m.is_reply() {
+        return None;
+    }
+    let kind = match m.message_type()? {
+        dhcp::OFFER => DhcpReply::Offer,
+        dhcp::ACK => DhcpReply::Ack,
+        _ => return None,
+    };
+    Some(DhcpInfo {
+        kind,
+        server_id: m.server_id(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packet::dhcp::tests::reply;
+    use crate::synth::{self, LAPTOP, ROUTER};
+
+    fn dhcp_info(sport: u16, payload: &[u8]) -> Option<DhcpInfo> {
+        let frame = synth::udp_frame(ROUTER, LAPTOP, sport, 68, payload);
+        let s = PacketSummary::from_frame(Timestamp(0), &frame, frame.len()).unwrap();
+        s.dhcp
+    }
+
+    #[test]
+    fn only_server_offers_and_acks_are_summarised() {
+        let ack = reply(&[53, 1, 5, 54, 4, 192, 168, 1, 1, 255]);
+        let expected = DhcpInfo {
+            kind: DhcpReply::Ack,
+            server_id: Some(ROUTER.ip),
+        };
+        assert_eq!(dhcp_info(67, &ack), Some(expected));
+        assert_eq!(dhcp_info(6700, &ack), None);
+        assert_eq!(dhcp_info(67, &ack[..200]), None);
+        assert_eq!(dhcp_info(67, &reply(&[53, 1, 6, 255])), None);
+        let mut request = ack;
+        request[0] = 1;
+        assert_eq!(dhcp_info(67, &request), None);
+    }
 }

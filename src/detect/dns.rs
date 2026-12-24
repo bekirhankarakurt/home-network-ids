@@ -204,6 +204,7 @@ mod tests {
             tcp: None,
             udp: Some((50_000, 53)),
             arp: None,
+            dhcp: None,
             dns: Some(DnsInfo {
                 id: 1,
                 response,

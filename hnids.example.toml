@@ -45,6 +45,11 @@ nxdomain_window_secs = 30
 nxdomain_threshold = 10     # NXDOMAIN answers to one client -> dns_nxdomain_burst
 ignore_suffixes = ["in-addr.arpa", "ip6.arpa"]
 
+[dhcp]
+enabled = true
+allowed_servers = []        # e.g. ["192.168.1.1"]; any other server -> rogue_dhcp_server
+                            # if empty, the first server seen on each VLAN is trusted
+
 [output]
 min_severity = "low"        # info | low | medium | high | critical
 # alerts = "/var/log/hnids/alerts.jsonl"   # default: stdout

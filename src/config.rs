@@ -48,6 +48,8 @@ pub struct Config {
     pub inventory: Inventory,
     /// DNS anomaly detector.
     pub dns: Dns,
+    /// Rogue DHCP server detector.
+    pub dhcp: Dhcp,
     /// Alert outputs.
     pub output: Output,
 }
@@ -202,6 +204,26 @@ impl Default for Dns {
             nxdomain_window_secs: 30,
             nxdomain_threshold: 10,
             ignore_suffixes: vec!["in-addr.arpa".into(), "ip6.arpa".into()],
+        }
+    }
+}
+
+/// `[dhcp]`
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dhcp {
+    /// Enable the detector.
+    pub enabled: bool,
+    /// Addresses of legitimate DHCP servers (and relays). If empty, the first
+    /// server seen on each VLAN is trusted.
+    pub allowed_servers: Vec<Ipv4Addr>,
+}
+
+impl Default for Dhcp {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allowed_servers: Vec::new(),
         }
     }
 }
@@ -362,6 +384,14 @@ mod tests {
             Err(ConfigError::Invalid(_))
         ));
         assert!(Config::from_toml("[inventory]\nallowlist = [\"nope\"]").is_err());
+    }
+
+    #[test]
+    fn dhcp_allow_list() {
+        let c = Config::from_toml("[dhcp]\nallowed_servers = [\"192.168.1.1\"]").unwrap();
+        assert!(c.dhcp.enabled);
+        assert_eq!(c.dhcp.allowed_servers, [Ipv4Addr::new(192, 168, 1, 1)]);
+        assert!(Config::from_toml("[dhcp]\nallowed_servers = [\"router\"]").is_err());
     }
 
     #[test]

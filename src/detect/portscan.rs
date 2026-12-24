@@ -233,6 +233,7 @@ mod tests {
             udp: None,
             arp: None,
             dns: None,
+            dhcp: None,
         }
     }
 

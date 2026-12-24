@@ -211,6 +211,7 @@ mod tests {
             udp: Some((1, 2)),
             arp: None,
             dns: None,
+            dhcp: None,
         }
     }
 
