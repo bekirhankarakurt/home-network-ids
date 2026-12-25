@@ -1,6 +1,7 @@
 //! `hnids` command-line interface.
 
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -15,8 +16,9 @@ use home_network_ids::config::Config;
 use home_network_ids::dashboard::{self, View};
 use home_network_ids::detect::inventory::Inventory;
 use home_network_ids::detect::Engine;
+use home_network_ids::metrics::{Registry, Server};
 use home_network_ids::oui::OuiTable;
-use home_network_ids::pipeline::{Options, Pipeline, Report};
+use home_network_ids::pipeline::{Counters, Options, Pipeline, Report};
 use home_network_ids::sink::{jsonl::JsonLines, syslog::Syslog, AlertSink};
 use home_network_ids::stats::SharedStats;
 
@@ -130,6 +132,9 @@ struct Common {
     /// Do not print the end-of-run summary to stderr.
     #[arg(short, long)]
     quiet: bool,
+    /// Serve Prometheus metrics on ADDR:PORT (overrides `[output.metrics]`).
+    #[arg(long, value_name = "ADDR:PORT")]
+    metrics: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -149,10 +154,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             no_promisc,
             common,
         } => {
+            let prepared = prepare(&common)?;
             let source = LiveCapture::open(&interface, !no_promisc).with_context(|| {
                 format!("cannot capture on {interface} (run as root or grant CAP_NET_RAW: sudo setcap cap_net_raw,cap_net_admin=eip $(command -v hnids))")
             })?;
-            detect(Box::new(source), &interface, None, &common)
+            detect(prepared, Box::new(source), &interface, None, &common)
         }
         Command::Replay {
             file,
@@ -164,13 +170,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     bail!("--speed must be a positive number");
                 }
             }
+            let prepared = prepare(&common)?;
             let source = capture::open_file(&file)
                 .with_context(|| format!("cannot open {}", file.display()))?;
             let label = file.file_name().map_or_else(
                 || file.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
-            detect(source, &label, speed, &common)
+            detect(prepared, source, &label, speed, &common)
         }
         Command::Inventory {
             inventory,
@@ -234,12 +241,30 @@ fn build_sinks(cfg: &Config, common: &Common) -> Result<Vec<Box<dyn AlertSink>>>
     Ok(sinks)
 }
 
-fn detect(
-    source: Box<dyn PacketSource>,
-    label: &str,
-    speed: Option<f64>,
-    common: &Common,
-) -> Result<ExitCode> {
+struct Prepared {
+    cfg: Config,
+    counters: Arc<Counters>,
+    registry: Option<Arc<Registry>>,
+    server: Option<Server>,
+}
+
+fn metrics_listen(cfg: &Config, common: &Common) -> Result<Option<SocketAddr>> {
+    let listen = if let Some(addr) = &common.metrics {
+        Some(addr.as_str())
+    } else if cfg.output.metrics.enabled {
+        Some(cfg.output.metrics.listen.as_str())
+    } else {
+        None
+    };
+    listen
+        .map(|addr| {
+            addr.parse::<SocketAddr>()
+                .with_context(|| format!("metrics listen address must be ADDR:PORT, got {addr}"))
+        })
+        .transpose()
+}
+
+fn prepare(common: &Common) -> Result<Prepared> {
     let mut cfg = load_config(common.config.as_deref())?;
     if let Some(p) = &common.inventory {
         cfg.inventory.path.clone_from(p);
@@ -247,6 +272,36 @@ fn detect(
     if let Some(l) = common.min_severity {
         cfg.output.min_severity = l.into();
     }
+    let counters = Arc::new(Counters::default());
+    let (registry, server) = if let Some(addr) = metrics_listen(&cfg, common)? {
+        let registry = Arc::new(Registry::new(Arc::clone(&counters)));
+        let server = Server::bind(addr, Arc::clone(&registry))
+            .with_context(|| format!("cannot bind metrics endpoint {addr}"))?;
+        (Some(registry), Some(server))
+    } else {
+        (None, None)
+    };
+    Ok(Prepared {
+        cfg,
+        counters,
+        registry,
+        server,
+    })
+}
+
+fn detect(
+    prepared: Prepared,
+    source: Box<dyn PacketSource>,
+    label: &str,
+    speed: Option<f64>,
+    common: &Common,
+) -> Result<ExitCode> {
+    let Prepared {
+        cfg,
+        counters,
+        registry,
+        server,
+    } = prepared;
     if common.dashboard && !std::io::stdout().is_terminal() {
         bail!("--dashboard needs an interactive terminal");
     }
@@ -269,6 +324,8 @@ fn detect(
         speed,
         min_severity: cfg.output.min_severity,
         stats: stats.clone(),
+        counters: Some(counters),
+        metrics: registry,
     };
     let pipeline = Pipeline::start(source, engine, sinks, opts, Arc::clone(&stop))
         .context("cannot start pipeline")?;
@@ -282,6 +339,7 @@ fn detect(
         dashboard::run(&view, &stop, &|| pipeline.is_finished())?;
     }
     let report = pipeline.join()?;
+    drop(server);
     if !common.quiet {
         print_summary(label, &report);
     }

@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::alert::{Alert, Severity};
 use crate::capture::{CaptureError, Frame, Next, PacketSource};
 use crate::detect::Engine;
+use crate::metrics::Registry;
 use crate::sink::AlertSink;
 use crate::stats::SharedStats;
 use crate::summary::PacketSummary;
@@ -102,6 +103,10 @@ pub struct Options {
     pub min_severity: Severity,
     /// Statistics for the dashboard, if enabled.
     pub stats: Option<SharedStats>,
+    /// Shared counters. A new set is allocated when this is `None`.
+    pub counters: Option<Arc<Counters>>,
+    /// Prometheus registry updated as alerts pass the cooldown.
+    pub metrics: Option<Arc<Registry>>,
 }
 
 impl Default for Options {
@@ -111,6 +116,8 @@ impl Default for Options {
             speed: None,
             min_severity: Severity::Info,
             stats: None,
+            counters: None,
+            metrics: None,
         }
     }
 }
@@ -158,7 +165,10 @@ impl Pipeline {
         opts: Options,
         stop: Arc<AtomicBool>,
     ) -> std::io::Result<Self> {
-        let counters = Arc::new(Counters::default());
+        let counters = opts
+            .counters
+            .clone()
+            .unwrap_or_else(|| Arc::new(Counters::default()));
         let cap = opts.capacity.max(1);
         let (frame_tx, frame_rx) = mpsc::sync_channel::<Frame>(cap);
         let (pkt_tx, pkt_rx) = mpsc::sync_channel::<PacketSummary>(cap);
@@ -176,8 +186,16 @@ impl Pipeline {
         })?;
         let c = Arc::clone(&counters);
         let stats = opts.stats.clone();
+        let metrics = opts.metrics.clone();
         let detect = spawn("hnids-detect", move || {
-            detect_stage(engine, &pkt_rx, &alert_tx, &c, stats.as_ref())
+            detect_stage(
+                engine,
+                &pkt_rx,
+                &alert_tx,
+                &c,
+                stats.as_ref(),
+                metrics.as_deref(),
+            )
         })?;
         let c = Arc::clone(&counters);
         let sink = spawn("hnids-sink", move || {
@@ -322,6 +340,7 @@ fn detect_stage(
     tx: &SyncSender<Alert>,
     counters: &Counters,
     stats: Option<&SharedStats>,
+    metrics: Option<&Registry>,
 ) -> Vec<String> {
     let mut alerts = Vec::new();
     let mut last_checkpoint = Instant::now();
@@ -333,6 +352,9 @@ fn detect_stage(
             }
         }
     };
+    if let Some(m) = metrics {
+        m.set_devices(u64::try_from(engine.known_devices()).unwrap_or(u64::MAX));
+    }
     for pkt in rx {
         if let Some(s) = stats {
             s.lock().observe(&pkt);
@@ -341,8 +363,14 @@ fn detect_stage(
         counters
             .suppressed
             .store(engine.suppressed(), Ordering::Relaxed);
+        if let Some(m) = metrics {
+            m.set_devices(u64::try_from(engine.known_devices()).unwrap_or(u64::MAX));
+        }
         for alert in alerts.drain(..) {
             inc(&counters.alerts);
+            if let Some(m) = metrics {
+                m.record_alert(&alert);
+            }
             if tx.send(alert).is_err() {
                 break;
             }

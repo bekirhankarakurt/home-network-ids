@@ -41,6 +41,7 @@ pub mod capture;
 pub mod config;
 pub mod dashboard;
 pub mod detect;
+pub mod metrics;
 pub mod oui;
 pub mod packet;
 pub mod pipeline;

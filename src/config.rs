@@ -5,7 +5,7 @@
 //! typos do not silently disable a rule.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -260,6 +260,27 @@ pub struct Output {
     pub alerts: Option<PathBuf>,
     /// Optional syslog forwarding.
     pub syslog: Syslog,
+    /// Optional Prometheus metrics endpoint.
+    pub metrics: Metrics,
+}
+
+/// `[output.metrics]`
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Metrics {
+    /// Serve Prometheus metrics.
+    pub enabled: bool,
+    /// Listen address (`ADDR:PORT`).
+    pub listen: String,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: crate::metrics::DEFAULT_LISTEN.into(),
+        }
+    }
 }
 
 /// `[output.syslog]`
@@ -361,6 +382,11 @@ impl Config {
                 "output.syslog.facility must be 0-23".into(),
             ));
         }
+        if self.output.metrics.listen.parse::<SocketAddr>().is_err() {
+            return Err(ConfigError::Invalid(
+                "output.metrics.listen must be ADDR:PORT".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -405,7 +431,27 @@ mod tests {
             Config::from_toml("[output.syslog]\nfacility = 30"),
             Err(ConfigError::Invalid(_))
         ));
+        assert!(matches!(
+            Config::from_toml("[output.metrics]\nlisten = \"not-an-address\""),
+            Err(ConfigError::Invalid(_))
+        ));
+        assert!(matches!(
+            Config::from_toml("[output.metrics]\nenabled = true\nextra = 1"),
+            Err(ConfigError::Parse(_))
+        ));
         assert!(Config::from_toml("[inventory]\nallowlist = [\"nope\"]").is_err());
+    }
+
+    #[test]
+    fn metrics_defaults_and_override() {
+        let c = Config::default();
+        assert!(!c.output.metrics.enabled);
+        assert_eq!(c.output.metrics.listen, "127.0.0.1:9184");
+        let c = Config::from_toml("[output.metrics]\nenabled = true\nlisten = \"127.0.0.1:0\"\n")
+            .unwrap();
+        assert!(c.output.metrics.enabled);
+        assert_eq!(c.output.metrics.listen, "127.0.0.1:0");
+        assert!(Config::from_toml("[output.metrics]\nlisten = \"[::1]:9184\"").is_ok());
     }
 
     #[test]
