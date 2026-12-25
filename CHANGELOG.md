@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rogue IPv6 router advertisement detector: reports advertisements from MAC
   addresses outside `[ra] allowed_routers`, or from a second router on the same
   VLAN when no list is set.
+- Built-in Prometheus metrics endpoint (`--metrics`, `[output.metrics]`) serving
+  packet, alert and inventory series in text exposition format.
 
 ## [1.0.0] - 2026-11-04
 

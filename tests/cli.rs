@@ -1,7 +1,11 @@
 //! Tests of the `hnids` binary.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 fn hnids(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_hnids"))
@@ -122,4 +126,170 @@ fn bad_inputs_fail_cleanly() {
     assert!(String::from_utf8(live.stderr)
         .unwrap()
         .contains("CAP_NET_RAW"));
+}
+
+fn free_listen() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+fn scrape(addr: &str) -> Option<String> {
+    let sock = addr.parse().ok()?;
+    let mut stream = TcpStream::connect_timeout(&sock, Duration::from_millis(200)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .ok()?;
+    stream
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .ok()?;
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn metric_value(body: &str, name: &str) -> Option<u64> {
+    body.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix(name)?;
+        rest.strip_prefix(' ')?.trim().parse().ok()
+    })
+}
+
+#[test]
+fn metrics_cli_and_config_errors() {
+    let inv = temp("inv-metrics-err.json");
+    let bad = hnids(&[
+        "replay",
+        &fixture("portscan.pcap"),
+        "--inventory",
+        inv.to_str().unwrap(),
+        "--metrics",
+        "not-an-address",
+        "--quiet",
+    ]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8(bad.stderr).unwrap().contains("ADDR:PORT"));
+
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = held.local_addr().unwrap().to_string();
+    let busy = hnids(&[
+        "replay",
+        &fixture("portscan.pcap"),
+        "--inventory",
+        inv.to_str().unwrap(),
+        "--metrics",
+        &addr,
+        "--quiet",
+    ]);
+    assert_eq!(busy.status.code(), Some(1));
+    let err = String::from_utf8(busy.stderr).unwrap();
+    assert!(err.contains("cannot bind metrics endpoint"), "{err}");
+    drop(held);
+
+    let path = temp("metrics-bad.toml");
+    std::fs::write(&path, "[output.metrics]\nlisten = \"nope\"\n").unwrap();
+    let check = hnids(&["config", "check", path.to_str().unwrap()]);
+    assert_eq!(check.status.code(), Some(1));
+    std::fs::remove_file(path).unwrap();
+    let _ = std::fs::remove_file(inv);
+}
+
+#[test]
+fn paced_replay_serves_metrics_then_exits() {
+    let inv = temp("inv-metrics.json");
+    let alerts = temp("metrics-alerts.jsonl");
+    let mut last_err = String::new();
+    for _ in 0..8 {
+        let addr = free_listen();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hnids"))
+            .args([
+                "replay",
+                &fixture("mixed.pcapng"),
+                "--inventory",
+                inv.to_str().unwrap(),
+                "-o",
+                alerts.to_str().unwrap(),
+                "--metrics",
+                &addr,
+                "--speed",
+                "4",
+                "--min-severity",
+                "critical",
+                "--quiet",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut body = None;
+        while Instant::now() < deadline {
+            if let Some(text) = scrape(&addr) {
+                let captured = metric_value(&text, "hnids_packets_captured_total").unwrap_or(0);
+                let new_device = text.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix(
+                            "hnids_alerts_total{detector=\"inventory\",kind=\"new_device\",severity=\"medium\"} ",
+                        )?
+                        .parse::<u64>()
+                        .ok()
+                });
+                if captured > 0 && new_device.unwrap_or(0) > 0 {
+                    body = Some(text);
+                    break;
+                }
+            }
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline + Duration::from_secs(10) {
+                let _ = child.kill();
+                panic!("replay with --metrics did not exit");
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+
+        if !status.success() {
+            let mut stderr = String::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                let _ = pipe.read_to_string(&mut stderr);
+            }
+            last_err = stderr;
+            if last_err.contains("cannot bind metrics endpoint") {
+                continue;
+            }
+            panic!("replay failed: {last_err}");
+        }
+
+        let body = body.expect("metrics endpoint was not reachable during paced replay");
+        assert!(body.contains("HTTP/1.1 200"), "{body}");
+        assert!(body.contains("# TYPE hnids_packets_captured_total counter"));
+        assert!(body.contains("independent of --min-severity"));
+        assert!(metric_value(&body, "hnids_packets_captured_total").unwrap() > 0);
+        assert_eq!(metric_value(&body, "hnids_parse_errors_total"), Some(0));
+        assert!(metric_value(&body, "hnids_inventory_devices").unwrap() > 0);
+        assert!(
+            body.contains(
+                "hnids_alerts_total{detector=\"inventory\",kind=\"new_device\",severity=\"medium\"}"
+            ),
+            "{body}"
+        );
+        assert!(body.contains("hnids_build_info{version=\""));
+        assert!(
+            scrape(&addr).is_none(),
+            "metrics endpoint still accepted connections after replay ended"
+        );
+        let _ = std::fs::remove_file(&inv);
+        let _ = std::fs::remove_file(&alerts);
+        return;
+    }
+    panic!("could not bind a free metrics port: {last_err}");
 }

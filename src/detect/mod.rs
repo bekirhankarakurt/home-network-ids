@@ -38,6 +38,11 @@ pub trait Detector: Send {
     fn checkpoint(&mut self) -> Result<(), String> {
         Ok(())
     }
+
+    /// Devices tracked by this detector, if it keeps an inventory.
+    fn known_devices(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// Runs detectors and suppresses repeated alerts.
@@ -106,6 +111,14 @@ impl Engine {
     /// Alerts dropped by the cooldown so far.
     pub fn suppressed(&self) -> u64 {
         self.suppressed
+    }
+
+    /// Devices currently in the inventory, or zero if inventory is disabled.
+    pub fn known_devices(&self) -> usize {
+        self.detectors
+            .iter()
+            .find_map(|d| d.known_devices())
+            .unwrap_or(0)
     }
 
     /// Runs all detectors on `pkt`, appending alerts that pass the cooldown.

@@ -266,6 +266,10 @@ impl Detector for InventoryDetector {
         self.dirty = false;
         Ok(())
     }
+
+    fn known_devices(&self) -> Option<usize> {
+        Some(self.inventory.len())
+    }
 }
 
 #[cfg(test)]
